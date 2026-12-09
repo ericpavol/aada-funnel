@@ -599,7 +599,7 @@ undated spend and doubled Meta, and the cost card's headline (which includes
 undated spend) disagreed with the YoY box (which does not). `parse_meta` now
 skips a monthless row when the file is split by month, takes the LATEST
 "Reporting ends", a dated upload clears that platform's undated rows, and a
-migration drops undated spend beside dated spend. WhatsApp maps to Other Meta.
+migration drops undated spend beside dated spend. WhatsApp maps to Other Meta (until 2026-12-09; now its own sub-source).
 
 **Saved upload files (2026-10-16).** Every file that loads is kept next to the
 DB (`/var/data/uploads/<sha256>` on Render) and indexed in `stored_files`
@@ -614,6 +614,39 @@ copies; with them hidden, Admitted is 1 vs 11 last year.
 "Enrolled Date" is picked up automatically by `enrolled_index`, which moves
 Enrolled from 105 to 107 (two people with an enrolled date later deferred or
 withdrew).
+
+**UTM rules, ChatGPT Ads, Referral Info fallback (2026-12-09, Eric).**
+- New UTM rules live in `app/rules.py`, which runs BEFORE the vendored engine
+  (golden rule 2: `analysis_engine.py` is never edited). wa+paid → Meta >
+  WhatsApp; th+paid → Meta > Threads; scoir → Partner > Scoir; gemini /
+  "Google Gemini" → AI Referral > Gemini; blank+paid+FT_started_app → Meta >
+  Untagged; blank+cpc → Unresolved > "Broken paid tag (no source)" (never
+  guessed); Chrome Extension:omnibox → dropped (= No UTM); chatgpt + cpc/paid/ppc
+  → ChatGPT Ads. AI Referral is now "AI Referral (ChatGPT, Gemini etc.)".
+- `CLASSIFY_VERSION` in rules.py: bump it with any rule change. `db._migrate`
+  → `derived.upgrade` then re-runs classify over stored pings, rebuilds derived
+  pings and the review queue, once (state in `app_state`).
+- `app/derived.py` reads Referral Info (now stored in `applicants.referral_info`)
+  and the referrer log. ChatGPT Ads = `oppref=` or `campaign_id=cmpn_` in either,
+  for everyone (unioned). Fallbacks (gclid/gbraid/wbraid/gad_source/_gl _gcl_aw|dc
+  → Google > Click ID; fbclid or utm_id/utm_content 1202… → Meta > Click ID;
+  linktr.ee → Organic Social > Linktree; doubao.com → AI > Doubao;
+  scholarshipscorner.website → Partner; utm_id 97758_v0_s00_e0_tv0 → Unresolved
+  > Flagged for review) apply ONLY to applications with no UTM ping or only
+  Unresolved ones. Referrer-domain rules beat click IDs on a line (Instagram
+  adds fbclid to bio links). Results are rows in `pings` with `origin`
+  'refinfo'/'reflog', rebuilt after every upload.
+- First start after deploy backfills Referral Info from the newest saved
+  Full-Time file (~4 s), so no re-upload was needed.
+- ChatGPT Ads spend: upload type "Media spend — ChatGPT Ads" (platform
+  `openai`, `spend.parse_openai`). Written before any real export existed:
+  columns found by name (Spend / Amount spent / Cost required; Date/Day/Month,
+  Campaign, Clicks, Impressions optional). Check it on the first real file.
+- Meta spend placements whatsapp / threads now land on the WhatsApp / Threads
+  sub-sources (were Other Meta).
+- Effect, FY 2026/27 Full-Time on the 9 Dec export: No UTM 280 → 248,
+  Unresolved 34 → 2 (first touch), Meta 504 → 543 first touch, ChatGPT Ads 17
+  application rows (16 people, started 26 Sep – 9 Dec).
 
 ## Analytical decisions worth not re-litigating
 

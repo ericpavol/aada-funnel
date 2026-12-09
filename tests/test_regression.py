@@ -45,6 +45,12 @@ FT_CHANNELS = {
 }
 SUMMER_TOTALS = {"started": 4483, "submitted": 954, "accepted": 387}
 
+# What the APP shows for the same file, after app/rules.py runs ahead of the
+# engine (2026-12-09). The sample's one "Chrome / Extension:omnibox" ping is
+# now a typed visit, not a source, so Unresolved/Other drops from 3 to 2.
+DB_FT_CHANNELS = dict(FT_CHANNELS)
+DB_FT_CHANNELS[("Unresolved/Other", None)] = (2, None)
+
 
 def _rows(path):
     wb = openpyxl.load_workbook(path, read_only=True, data_only=True)
@@ -153,7 +159,7 @@ def _db_matrix(conn, program_key, touch="any"):
 def test_db_roundtrip_reproduces_canonical_ft_numbers(ft_db):
     res = _db_matrix(ft_db, "ft")
     assert _canonical(res["totals"]) == FT_TOTALS
-    for key, (n, admits) in FT_CHANNELS.items():
+    for key, (n, admits) in DB_FT_CHANNELS.items():
         row = res["by_key"].get(key)
         assert row is not None, "missing channel row %r after DB round-trip" % (key,)
         assert row["n"] == n, "n mismatch for %r" % (key,)
@@ -161,8 +167,11 @@ def test_db_roundtrip_reproduces_canonical_ft_numbers(ft_db):
             assert row["counts"]["admitted"] == admits, "admits mismatch for %r" % (key,)
 
 
-def test_db_matrix_matches_engine_matrix_row_for_row(ft_db):
-    """Strongest form: every channel row agrees with the canonical engine."""
+def test_db_matrix_matches_engine_matrix_row_for_row(ft_db, monkeypatch):
+    """Strongest form: every channel row agrees with the canonical engine, run
+    with the app's local rules (app/rules.py) in front of its classify()."""
+    from app import analysis_engine, rules
+    monkeypatch.setattr(analysis_engine, "classify", rules.classify)
     engine = engine_build_matrix(_rows(FT_FILE), (15, 16, 17, 18), ft_stages, FT_STAGES)
     dbres = _db_matrix(ft_db, "ft")
     assert set(engine["matrix"].keys()) == set(dbres["by_key"].keys())
@@ -285,8 +294,11 @@ def test_unknown_utms_are_recorded_for_review():
     ).fetchall()
     assert rows, "expected the unclassified pings to be flagged"
     combos = {(r["source"], r["medium"]) for r in rows}
-    assert ("Chrome", "Extension:omnibox") in combos
-    assert sum(r["ping_count"] for r in rows) == 4
+    # Chrome's address bar is a typed visit since 2026-12-09, so it is no
+    # longer queued; the source-less cpc tag still is.
+    assert ("Chrome", "Extension:omnibox") not in combos
+    assert ("", "cpc") in combos
+    assert sum(r["ping_count"] for r in rows) == 3
     assert res["new_unknown_utms"]
     conn.close()
 
@@ -306,7 +318,7 @@ def test_unknown_utm_counts_do_not_inflate_on_reupload():
         " FROM unknown_utms ORDER BY source, medium, campaign"
     ).fetchall()
     assert [tuple(r) for r in first] == [tuple(r) for r in second]
-    assert sum(r["ping_count"] for r in second) == 4
+    assert sum(r["ping_count"] for r in second) == 3
     conn.close()
 
 

@@ -14,7 +14,8 @@ import openpyxl
 from openpyxl.utils.exceptions import InvalidFileException
 
 from . import programs
-from .analysis_engine import build_path, classify
+from .analysis_engine import build_path
+from .rules import classify
 
 SHEET = "Export"
 
@@ -309,6 +310,8 @@ def ingest(conn, path_or_stream, program_key, filename, sha256=None):
             "started_date": _iso(row[cols["started_date"]]) if "started_date" in cols else "",
             "submitted_date": _iso(row[cols["submitted_date"]]) if "submitted_date" in cols else "",
             "completed_date": _iso(row[cols["completed_date"]]) if "completed_date" in cols else "",
+            # Landing-page URL history; read by derived.derive_pings.
+            "referral_info": _s(row[cols["referral_info"]]) if "referral_info" in cols else "",
         }
         # Slate sends no degree column -- it prefixes the emphasis string. See
         # programs.degree_of.
@@ -336,17 +339,18 @@ def ingest(conn, path_or_stream, program_key, filename, sha256=None):
             cur.execute(
                 "INSERT INTO applicants (program, global_id, term, country, region, city,"
                 " postal, age, emphasis, degree, bfa_pathway, term_start, deferred, decision, app_status,"
-                " started_date,"
+                " referral_info, started_date,"
                 " submitted_date, completed_date, st_started, st_submitted, st_aud_req,"
                 " st_aud_comp, st_admitted, st_accepted, st_enrolled, dedup_seq,"
                 " first_upload_id,"
                 " last_upload_id)"
-                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                " VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                 (program_key, global_id, fields["term"], fields["country"],
                  fields["region"], fields["city"], fields["postal"], fields["age"],
                  fields["emphasis"], fields["degree"], fields["bfa_pathway"],
                  fields["term_start"], fields["deferred"],
                  fields["decision"], fields["app_status"],
+                 fields["referral_info"],
                  fields["started_date"], fields["submitted_date"],
                  fields["completed_date"],
                  stage_vals["st_started"], stage_vals["st_submitted"],
@@ -376,6 +380,7 @@ def ingest(conn, path_or_stream, program_key, filename, sha256=None):
                 "  bfa_pathway=CASE WHEN ?<>'' THEN ? ELSE bfa_pathway END,"
                 "  decision=CASE WHEN ?<>'' THEN ? ELSE decision END,"
                 "  app_status=CASE WHEN ?<>'' THEN ? ELSE app_status END,"
+                "  referral_info=CASE WHEN ?<>'' THEN ? ELSE referral_info END,"
                 "  started_date=CASE WHEN ?<>'' THEN ? ELSE started_date END,"
                 "  submitted_date=CASE WHEN ?<>'' THEN ? ELSE submitted_date END,"
                 "  completed_date=CASE WHEN ?<>'' THEN ? ELSE completed_date END,"
@@ -396,6 +401,7 @@ def ingest(conn, path_or_stream, program_key, filename, sha256=None):
                  fields["bfa_pathway"], fields["bfa_pathway"],
                  fields["decision"], fields["decision"],
                  fields["app_status"], fields["app_status"],
+                 fields["referral_info"], fields["referral_info"],
                  fields["started_date"], fields["started_date"],
                  fields["submitted_date"], fields["submitted_date"],
                  fields["completed_date"], fields["completed_date"],
@@ -429,29 +435,6 @@ def ingest(conn, path_or_stream, program_key, filename, sha256=None):
                 k = (p["source"], p["medium"], p["campaign"])
                 unknown[k]["pings"] += 1
                 unknown[k]["applicants"].add(applicant_id)
-
-    now = _dt.datetime.now().replace(microsecond=0).isoformat(" ")
-    # Recompute the review queue from the deduplicated `pings` table rather than
-    # incrementing counters. Incrementing double-counts on re-upload: the pings
-    # themselves de-duplicate, so a second copy of the same export must not make
-    # an unclassified combo look more common than it is.
-    # `acknowledged` is only cleared when the count actually grew, so re-ingesting
-    # an old export doesn't un-review something already dealt with.
-    cur.execute(
-        "INSERT INTO unknown_utms (source, medium, campaign, ping_count,"
-        " applicant_count, first_upload_id, last_seen_at)"
-        " SELECT source, medium, campaign, COUNT(*), COUNT(DISTINCT applicant_id),"
-        "        ?, ?"
-        "   FROM pings WHERE channel = 'Unresolved/Other'"
-        "  GROUP BY source, medium, campaign"
-        " ON CONFLICT(source, medium, campaign) DO UPDATE SET"
-        "   acknowledged=CASE WHEN excluded.ping_count > unknown_utms.ping_count"
-        "                     THEN 0 ELSE unknown_utms.acknowledged END,"
-        "   ping_count=excluded.ping_count,"
-        "   applicant_count=excluded.applicant_count,"
-        "   last_seen_at=excluded.last_seen_at",
-        (upload_id, now),
-    )
 
     if skipped_no_id:
         warnings.append("%d row(s) had no Global ID and were skipped." % skipped_no_id)
@@ -487,6 +470,12 @@ def ingest(conn, path_or_stream, program_key, filename, sha256=None):
             "counted again." % relabelled)
         cur.execute("UPDATE uploads SET notes=? WHERE id=?", ("\n".join(warnings), upload_id))
     mark_clones(conn)   # a new upload can create or resolve a clone
+    # URL-found touches (ChatGPT Ads, click-ID fallbacks) are rebuilt from the
+    # stored Referral Info, then the review queue from the final pings table.
+    from . import derived
+    if program_key == "ft":
+        derived.derive_pings(conn, program_key)
+    derived.refresh_unknown_utms(conn, upload_id)
     conn.commit()
 
     return {
@@ -636,6 +625,10 @@ def ingest_referrals(conn, path_or_stream, filename, sha256=None):
     cur.execute(
         "UPDATE ref_uploads SET pings_new=?, pings_duplicate=?, people=?, notes=?"
         " WHERE id=?", (new, dup, len(people), "\n".join(warnings), upload_id))
+    # The log can reveal ChatGPT ad clicks that Referral Info missed.
+    from . import derived
+    derived.derive_pings(conn, "ft")
+    derived.refresh_unknown_utms(conn)
     conn.commit()
 
     return {"upload_id": upload_id, "filename": filename, "row_count": len(data),
@@ -651,6 +644,7 @@ KIND_SUMMER = "summer"
 KIND_REFERRALS = "referrals"
 KIND_GOOGLE = "spend_google"
 KIND_META = "spend_meta"
+KIND_OPENAI = "spend_openai"
 
 
 def sniff_kind(filename, payload):
@@ -665,6 +659,10 @@ def sniff_kind(filename, payload):
     confidence: "sure" (header match) or "guess" (filename only).
     """
     name = (filename or "").lower()
+
+    # ChatGPT Ads has no export we have seen yet; its name is the only tell.
+    if "chatgpt" in name or "openai" in name:
+        return KIND_OPENAI, "guess", "filename says ChatGPT / OpenAI"
 
     if name.endswith(".csv"):
         head = ""

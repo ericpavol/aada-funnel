@@ -161,6 +161,9 @@ CREATE TABLE IF NOT EXISTS pings (
     content      TEXT NOT NULL DEFAULT '',
     channel      TEXT NOT NULL DEFAULT '',
     sub_source   TEXT NOT NULL DEFAULT '',
+    -- '' = a real UTM touch from Slate's UTM columns. 'refinfo' / 'reflog' =
+    -- found in landing-page URLs by derived.derive_pings, rebuilt every upload.
+    origin       TEXT NOT NULL DEFAULT '',
     UNIQUE (applicant_id, ts, seq, source, medium, campaign, content)
 );
 CREATE INDEX IF NOT EXISTS ix_ping_app     ON pings(applicant_id);
@@ -210,6 +213,12 @@ CREATE INDEX IF NOT EXISTS ix_ref_utm    ON ref_pings(has_utm);
 -- Source/medium combos that fell through every classification rule, so a new
 -- network (Snapchat, etc.) is reported instead of silently pooling into
 -- "Unresolved/Other".
+-- Small key/value store for one-off upgrades (derived.upgrade).
+CREATE TABLE IF NOT EXISTS app_state (
+    key   TEXT PRIMARY KEY,
+    value TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS unknown_utms (
     id              INTEGER PRIMARY KEY,
     source          TEXT NOT NULL DEFAULT '',
@@ -232,7 +241,7 @@ def connect(path=None):
     conn = sqlite3.connect(path)
     conn.row_factory = sqlite3.Row
     conn.executescript(SCHEMA)
-    _migrate(conn)
+    _migrate(conn, path)
     return conn
 
 
@@ -249,10 +258,13 @@ _ADDED_COLUMNS = [
     ("applicants", "aud_req_date", "TEXT NOT NULL DEFAULT ''"),
     ("applicants", "aud_comp_date", "TEXT NOT NULL DEFAULT ''"),
     ("applicants", "admitted_date", "TEXT NOT NULL DEFAULT ''"),
+    # Slate's "Referral Info" (landing-page URL history), read by derived.py.
+    ("applicants", "referral_info", "TEXT NOT NULL DEFAULT ''"),
+    ("pings", "origin", "TEXT NOT NULL DEFAULT ''"),
 ]
 
 
-def _migrate(conn):
+def _migrate(conn, path=None):
     for table, col, decl in _ADDED_COLUMNS:
         have = {r["name"] for r in conn.execute("PRAGMA table_info(%s)" % table)}
         if col not in have:
@@ -265,6 +277,9 @@ def _migrate(conn):
     _drop_undated_spend_beside_dated(conn)
     mark_clones(conn)
     conn.commit()
+    # Last: re-applies the UTM rules to stored pings when they changed.
+    from . import derived
+    derived.upgrade(conn, path)
 
 
 def _drop_undated_spend_beside_dated(conn):

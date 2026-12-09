@@ -1411,7 +1411,8 @@ def cost_by_channel(conn, program, any_matrix, first_matrix, stage,
                     first_by.get(k, 0), first_stage.get(k, 0), True))
             # Spend on a sub-source the funnel never recorded still has to show.
             for (c_ch, sub), sp in cost.items():
-                if c_ch != ch or any(k["name"] == sub for k in kids):
+                # sub '' = spend on a channel with no sub-sources (ChatGPT Ads)
+                if c_ch != ch or not sub or any(k["name"] == sub for k in kids):
                     continue
                 kids.append(_row(sub, (ch, sub), sp, 0, 0, 0, 0, True))
             kids.sort(key=lambda k: -k["cost"])
@@ -1425,7 +1426,7 @@ def cost_by_channel(conn, program, any_matrix, first_matrix, stage,
             continue
         row = _row(ch, ch, spent, 0, 0, 0, 0, False)
         row["subs"] = [_row(sub, (c, sub), sp, 0, 0, 0, 0, True)
-                       for (c, sub), sp in cost.items() if c == ch]
+                       for (c, sub), sp in cost.items() if c == ch and sub]
         out.append(row)
 
     out.sort(key=lambda r: -r["cost"])

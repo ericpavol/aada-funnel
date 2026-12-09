@@ -1,6 +1,7 @@
 """Display taxonomy: canonical parent -> sub-source ordering for tables/charts.
 
-The classification RULES live in analysis_engine.py (vendored, canonical). This
+The classification RULES live in analysis_engine.py (vendored, canonical) and
+rules.py (local rules applied first). This
 file only decides what order rows appear in and which parents own which subs.
 Any channel/sub the engine emits that is missing here still renders -- it gets
 appended at the end -- so a new rule can never silently drop a row.
@@ -8,10 +9,11 @@ appended at the end -- so a new rule can never silently drop a row.
 
 # Parent channels in report order, each with its sub-sources in report order.
 TAXONOMY = [
-    ("Google (Paid)", ["PMax", "Search", "Other paid"]),
+    ("Google (Paid)", ["PMax", "Search", "Other paid", "Click ID (no UTM)"]),
     ("Google (Organic)", []),
     ("Meta Paid Social (IG/FB)", [
-        "Instagram", "Facebook", "Other Meta", "Untagged (broken tag)",
+        "Instagram", "Facebook", "WhatsApp", "Threads", "Other Meta",
+        "Untagged (broken tag)", "Click ID (no UTM)",
     ]),
     ("Organic/Other Search", [
         "Bing", "Yahoo", "DuckDuckGo", "Ecosia", "Yandex", "Other search",
@@ -21,17 +23,26 @@ TAXONOMY = [
     ]),
     ("Email/CRM (Slate)", []),
     ("Direct Mail/Print", ["DOT (letter)", "Print (postcard)"]),
-    ("AI Referral (ChatGPT etc.)", ["ChatGPT", "Other AI"]),
-    ("Partner/Referral", ["TeenLife", "Campwing"]),
+    ("AI Referral (ChatGPT, Gemini etc.)", ["ChatGPT", "Gemini", "Doubao", "Other AI"]),
+    # Paid ChatGPT placements. Its own parent, like Google (Paid) vs (Organic),
+    # so spend (platform "openai") joins to it by name.
+    ("ChatGPT Ads", []),
+    ("Partner/Referral", ["TeenLife", "Campwing", "Scoir", "Scholarships Corner"]),
+    ("Organic Social", ["Linktree (Instagram bio)"]),
     ("TikTok", []),
     ("Spotify (Paid Audio)", []),
-    ("Unresolved/Other", []),
+    ("Unresolved/Other", ["Broken paid tag (no source)", "Flagged for review"]),
     # Always last, and never dropped -- see CLAUDE.md golden rules.
     ("No UTM (untracked)", []),
 ]
 
 NO_UTM = "No UTM (untracked)"
 UNRESOLVED = "Unresolved/Other"
+
+# Channels that are bought media. Used where "paid" has to be decided before
+# any spend exists (a new platform has funnel rows long before its first bill).
+PAID_CHANNELS = ("Google (Paid)", "Meta Paid Social (IG/FB)", "ChatGPT Ads",
+                 "Spotify (Paid Audio)")
 
 _PARENT_ORDER = {name: i for i, (name, _) in enumerate(TAXONOMY)}
 

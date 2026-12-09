@@ -1231,7 +1231,8 @@ def uploads(request: Request, ok: Optional[str] = None, err: Optional[str] = Non
         conn.close()
 
 
-SPEND_KINDS = {"spend_google": spend.GOOGLE, "spend_meta": spend.META}
+SPEND_KINDS = {"spend_google": spend.GOOGLE, "spend_meta": spend.META,
+               "spend_openai": spend.OPENAI}
 
 
 @app.post("/uploads")

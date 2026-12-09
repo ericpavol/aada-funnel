@@ -26,10 +26,12 @@ from . import taxonomy
 
 GOOGLE = "google"
 META = "meta"
-PLATFORM_LABELS = {GOOGLE: "Google Ads", META: "Meta Ads"}
+OPENAI = "openai"
+PLATFORM_LABELS = {GOOGLE: "Google Ads", META: "Meta Ads", OPENAI: "ChatGPT Ads"}
 
 GOOGLE_CHANNEL = "Google (Paid)"
 META_CHANNEL = "Meta Paid Social (IG/FB)"
+OPENAI_CHANNEL = "ChatGPT Ads"
 
 # Campaign type -> the sub-source the app already uses for it.
 GOOGLE_TYPE_SUB = {
@@ -49,8 +51,8 @@ META_PLATFORM_SUB = {
     "facebook": "Facebook",
     "audience_network": "Other Meta",
     "messenger": "Other Meta",
-    "threads": "Other Meta",
-    "whatsapp": "Other Meta",
+    "threads": "Threads",
+    "whatsapp": "WhatsApp",
     "unknown": "Other Meta",
 }
 META_FALLBACK_SUB = "Other Meta"
@@ -309,6 +311,86 @@ def parse_meta(path_or_stream, filename="meta.xlsx"):
     return rows, meta
 
 
+def _table(path_or_stream, filename):
+    """CSV or XLSX -> list of rows (lists), whichever the bytes are."""
+    raw = _read_bytes(path_or_stream)
+    if raw[:2] == b"PK":                       # xlsx is a zip
+        import warnings as _w
+        from openpyxl import load_workbook
+        with _w.catch_warnings():
+            _w.simplefilter("ignore")
+            wb = load_workbook(io.BytesIO(raw), read_only=True, data_only=True)
+            ws = wb[wb.sheetnames[0]]
+            out = [list(r) for r in ws.iter_rows(values_only=True)]
+            wb.close()
+        return out
+    for enc in ("utf-8-sig", "utf-16", "latin-1"):
+        try:
+            text = raw.decode(enc)
+            break
+        except (UnicodeDecodeError, UnicodeError):
+            continue
+    else:
+        raise SpendError("%s: could not decode the file as text." % filename)
+    sample = text[:4000]
+    delim = "\t" if sample.count("\t") > sample.count(",") else ","
+    return list(csv.reader(io.StringIO(text), delimiter=delim))
+
+
+def parse_openai(path_or_stream, filename="chatgpt.csv"):
+    """ChatGPT (OpenAI) Ads report -> (rows, meta).
+
+    Added 2026-12-09 before a real export existed, so columns are found by the
+    usual names rather than one fixed layout: a spend column (Spend / Amount
+    spent / Cost) is required; a date or month column, Campaign, Clicks and
+    Impressions are used when present. Rows are rolled up by month and
+    campaign. Without a date column the spend lands undated, as Meta's would.
+    """
+    lines = _table(path_or_stream, filename)
+    head_at = None
+    for i, row in enumerate(lines[:10]):
+        if _index(row, "Spend", "Amount spent", "Amount spent (USD)", "Cost") is not None:
+            head_at = i
+            break
+    if head_at is None:
+        raise SpendError(
+            "%s: no header row with a Spend, Amount spent or Cost column. Is this "
+            "a ChatGPT Ads report?" % filename)
+    headers = lines[head_at]
+    i_cost = _index(headers, "Spend", "Amount spent", "Amount spent (USD)", "Cost")
+    i_date = _index(headers, "Date", "Day", "Month", "Reporting starts", "Start date")
+    i_camp = _index(headers, "Campaign name", "Campaign")
+    i_clicks = _index(headers, "Clicks")
+    i_impr = _index(headers, "Impressions", "Impr.")
+
+    def cell(line, i):
+        return line[i] if i is not None and i < len(line) else None
+
+    agg, dates = {}, []
+    for line in lines[head_at + 1:]:
+        cost = _num(cell(line, i_cost))
+        if not cost:
+            continue
+        d = cell(line, i_date)
+        month = _month(d)
+        if _iso(d):
+            dates.append(_iso(d))
+        camp = _s(cell(line, i_camp))
+        if not month and not camp and i_date is not None:
+            continue                            # a totals row: repeats the rest
+        k = (month, camp)
+        a = agg.setdefault(k, {"platform": OPENAI, "month": month,
+                               "channel": OPENAI_CHANNEL, "sub_source": "",
+                               "campaign": camp, "ad_id": "", "cost": 0.0,
+                               "clicks": 0, "impressions": 0})
+        a["cost"] += cost
+        a["clicks"] += int(_num(cell(line, i_clicks)))
+        a["impressions"] += int(_num(cell(line, i_impr)))
+    rows = list(agg.values())
+    return rows, _meta(rows, filename, OPENAI, min(dates) if dates else "",
+                       max(dates) if dates else "", set(), "")
+
+
 def _meta(rows, filename, platform, period_start, period_end, unknown, what):
     if not rows:
         raise SpendError("%s: no rows with any spend." % filename)
@@ -326,8 +408,11 @@ def _meta(rows, filename, platform, period_start, period_end, unknown, what):
             "cost that follows the date filter.")
     # A resolved sub-source that the taxonomy does not know would silently
     # orphan every dollar in it — the join is by name.
+    known = dict(taxonomy.TAXONOMY)
     for r in rows:
-        if r["sub_source"] not in dict(taxonomy.TAXONOMY).get(r["channel"], ()):
+        # A channel with no sub-sources (ChatGPT Ads) takes spend with sub ''.
+        if r["channel"] not in known or (
+                r["sub_source"] and r["sub_source"] not in known[r["channel"]]):
             raise SpendError(
                 "%s: resolved to %r under %r, which is not in taxonomy.py."
                 % (filename, r["sub_source"], r["channel"]))
@@ -347,6 +432,8 @@ def parse(path_or_stream, platform, filename):
         return parse_google(path_or_stream, filename)
     if platform == META:
         return parse_meta(path_or_stream, filename)
+    if platform == OPENAI:
+        return parse_openai(path_or_stream, filename)
     raise SpendError("Unknown platform %r." % platform)
 
 
